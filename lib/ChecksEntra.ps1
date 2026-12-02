@@ -561,6 +561,20 @@ function Invoke-EntraChecks {
             if (-not $privMembers[$mid].Contains($rn)) { $privMembers[$mid].Add($rn) }
         }
     }
+    # PIM-eligible users are admins in waiting: a tenant that keeps everyone eligible must not look
+    # cleaner than one with standing admins. Skipped when PIM could not be read.
+    $eligibleAdmins = @{}   # userId -> role names, for the Global Administrator count below
+    if ($Snapshot.pim -and -not $failedSections.ContainsKey('pim')) {
+        foreach ($a in @($Snapshot.pim.eligible | Where-Object { $_ })) {
+            $rn = if ($script:EntraPrivRoleTemplates.ContainsKey("$($a.roleDefinitionId)")) { $script:EntraPrivRoleTemplates["$($a.roleDefinitionId)"] } else { $null }
+            $pid1 = "$($a.principalId)"
+            if (-not $rn -or -not $usersById.ContainsKey($pid1)) { continue }
+            if (-not $eligibleAdmins.ContainsKey($pid1)) { $eligibleAdmins[$pid1] = New-Object System.Collections.Generic.List[string] }
+            if (-not $eligibleAdmins[$pid1].Contains($rn)) { $eligibleAdmins[$pid1].Add($rn) }
+            if (-not $privMembers.ContainsKey($pid1)) { $privMembers[$pid1] = New-Object System.Collections.Generic.List[string] }
+            if (-not $privMembers[$pid1].Contains($rn) -and -not $privMembers[$pid1].Contains("$rn (eligible)")) { $privMembers[$pid1].Add("$rn (eligible)") }
+        }
+    }
     $mfaKnown = @($Snapshot.users | Where-Object { $_ -and $null -ne $_.mfaRegistered }).Count -gt 0
     foreach ($uid in $privMembers.Keys) {
         $u = $usersById[$uid]
@@ -576,7 +590,9 @@ function Invoke-EntraChecks {
     $ga = @($Snapshot.directoryRoles | Where-Object { $_ -and "$($_.roleTemplateId)" -eq '62e90394-69f5-4237-9190-012177145e10' } | Select-Object -First 1)
     if ($ga.Count -gt 0) {
         # Where-Object: a role read without members (null) is 0 members, not 1.
-        $gaCount = @($ga[0].members | Where-Object { $_ }).Count
+        $gaIds = @{}; foreach ($m in @($ga[0].members | Where-Object { $_ })) { $gaIds["$m"] = $true }
+        foreach ($k in $eligibleAdmins.Keys) { if (@($eligibleAdmins[$k]) -contains 'Global Administrator') { $gaIds["$k"] = $true } }
+        $gaCount = $gaIds.Count
         if ($gaCount -gt $Config.MaxGlobalAdmins) {
             Add-EntraFinding -Type entra_global_admins_excessive -Object 'Global Administrator' -ObjectType 'role' -Detail "$gaCount Global Administrators (recommended < $($Config.MaxGlobalAdmins + 1))."
         }

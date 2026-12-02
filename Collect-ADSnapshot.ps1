@@ -1411,6 +1411,27 @@ function ConvertFrom-IniText {
     return $result
 }
 
+# repadmin /showbackup prints each naming context on its own line and, on the next lines, the
+# attribute rows (Loc.USN, originating DSA, Org.USN, "yyyy-MM-dd HH:mm:ss", version, attribute).
+# The date of the domain naming context is the last backup. $null when it is not there.
+function Get-RepadminBackupTime {
+    param([string[]]$Lines, [string]$DomainDn)
+    $rxDate = '(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})'
+    for ($i = 0; $i -lt $Lines.Count; $i++) {
+        if ("$($Lines[$i])".Trim() -ine $DomainDn) { continue }
+        for ($j = $i + 1; $j -lt $Lines.Count; $j++) {
+            $t = "$($Lines[$j])".Trim()
+            if (-not $t) { continue }
+            if ($t -match $rxDate) {
+                $d = [datetime]::MinValue
+                if ([datetime]::TryParse($Matches[1], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeLocal, [ref]$d)) { return $d }
+            }
+            break   # the next non-empty line is not a data row: another naming context
+        }
+    }
+    return $null
+}
+
 # gPLink into ordered {guid, enforced, enabled}. Option bits: 1 disabled, 2 enforced.
 function Parse-GpLink {
     param([string]$Value)
@@ -1839,14 +1860,9 @@ if (-not $SkipHealth) {
     try {
         $rb = & repadmin /showbackup 2>$null
         if ($rb) {
-            $rxDate = '(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})'
-            foreach ($line in $rb) {
-                if ($line -match ('^\s*' + [regex]::Escape($domainDN) + '\s+' + $rxDate)) {
-                    try { $healthData.lastBackupUtc = ([datetime]$Matches[1]).ToUniversalTime().ToString('o') } catch { }
-                    break
-                }
-            }
-            $healthData.collected = $true
+            $bk = Get-RepadminBackupTime -Lines @($rb) -DomainDn $domainDN
+            if ($bk) { $healthData.lastBackupUtc = $bk.ToUniversalTime().ToString('o'); $healthData.collected = $true }
+            else { Add-CollectionError 'health.backup' 'repadmin /showbackup returned no backup date for the domain naming context.' }
         }
     }
     catch { Add-CollectionError 'health.backup' $_.Exception.Message }

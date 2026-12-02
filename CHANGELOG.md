@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.17 - 2026-12-02
+
+Three detection fixes found in a review of the checks.
+
+- **Entra: PIM-eligible admins are checked like active ones.** The admin hygiene checks (MFA,
+  phishing-resistant method, inactivity, password age, guest, synced from on-premises, licences,
+  non-admin app owner) only saw direct, active role members, so a tenant that keeps everyone
+  eligible looked cleaner than one with standing admins. Eligible users now join them, and count
+  towards the Global Administrator totals (one permanent plus three eligible is no longer too few).
+  Admins who hold a role only through a group are still not expanded: the collector does not read
+  group members yet.
+- **GPO precedence.** An enforced GPO linked at the domain root now beats an enforced one on the
+  Domain Controllers OU, and the last entry of a gPLink (link order 1) wins over the earlier ones.
+  Both were the other way round, so the effective value of a setting could be the wrong one.
+- **Out-of-support Windows.** Windows 10 (from 2025-10-14, LTSC/LTSB excluded) and Windows Server
+  2016 (from 2027-01-12) are `obsolete_os` on computers, and a 2016 DC is Critical after that date.
+  Dates are tested against the snapshot, not today.
+- **Last AD backup was never read.** `repadmin /showbackup` prints the naming context on one line
+  and the date on the line below, and the collector looked for both on the same line. So
+  `lastBackupUtc` stayed empty on a real domain, `ad_backup_overdue` stayed silent, and nothing said
+  the backup had not been read. The date is now taken from the row under the domain naming
+  context, and when `repadmin` answers without one the check is listed as not evaluated
+  (`health.backup`). The regression parses a real output of a lab DC.
+- `tests/lab/Test-LabGpoPrecedence.ps1` (lab only, writes to AD): five link scenarios, comparing
+  the value a DC really applies with the one IDWolf computes.
+- Reference results: `demo` gives 252 findings (28/88/100/36), `-Deep` 257, `partial` 236.
 ## 1.16 - 2026-11-25
 
 IDWolf on the PowerShell Gallery: `Install-PSResource -Name IDWolf`. No check changed and no

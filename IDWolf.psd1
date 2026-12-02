@@ -6,7 +6,7 @@
 #
 @{
     RootModule           = 'IDWolf.psm1'
-    ModuleVersion        = '1.16'
+    ModuleVersion        = '1.17'
     GUID                 = 'db8efb60-d602-43d0-8b35-fb7c51d5c458'
     Author               = 'Gabriele Piccini'
     CompanyName          = 'Gabriele Piccini'

@@ -1416,6 +1416,10 @@ function Invoke-ADHygieneChecks {
 
     # Computers
     $obsoleteRegex = '(?i)Windows (XP|Vista|7|8(\.1)?)\b|Windows 2000|Server 2003|Server 2008|Server 2012'
+    # Support ends are dated against the snapshot, not today: Windows 10 22H2 on 2025-10-14 (the
+    # LTSC/LTSB editions run longer), Windows Server 2016 on 2027-01-12.
+    if ($script:RefDate -gt [datetime]'2025-10-14') { $obsoleteRegex += '|Windows 10\b(?!.*LTS[BC])' }
+    if ($script:RefDate -gt [datetime]'2027-01-12') { $obsoleteRegex += '|Server 2016' }
     $lapsDeployed = [bool]($Snapshot.domain.lapsLegacySchema -or $Snapshot.domain.lapsV2Schema)
     if (-not $lapsDeployed -and $null -ne $Snapshot.domain.lapsLegacySchema -and -not $Index.CollectionErrorSections.ContainsKey('domain.lapsSchema')) {
         Add-Finding -Type laps_not_deployed -Object $Snapshot.domain.dnsRoot -ObjectType 'domain' -ObjectDn $Snapshot.domain.distinguishedName `
@@ -1679,7 +1683,12 @@ function Invoke-ADHygieneChecks {
             Add-Finding -Type dc_obsolete_os -Object $dc.name -ObjectType 'dc' -ObjectDn $dc.computerDN -Severity 'Critical' -Detail "${os}: out of support."
         }
         elseif ($os -match '(?i)2016') {
-            Add-Finding -Type dc_obsolete_os -Object $dc.name -ObjectType 'dc' -ObjectDn $dc.computerDN -Severity 'Low' -Detail "${os}: extended support ends January 2027, plan replacement."
+            if ($script:RefDate -gt [datetime]'2027-01-12') {
+                Add-Finding -Type dc_obsolete_os -Object $dc.name -ObjectType 'dc' -ObjectDn $dc.computerDN -Severity 'Critical' -Detail "${os}: out of support since January 2027."
+            }
+            else {
+                Add-Finding -Type dc_obsolete_os -Object $dc.name -ObjectType 'dc' -ObjectDn $dc.computerDN -Severity 'Low' -Detail "${os}: extended support ends January 2027, plan replacement."
+            }
         }
     }
 

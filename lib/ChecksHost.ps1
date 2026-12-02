@@ -269,8 +269,12 @@ function Get-EffectiveGpoOrder {
     $byGuid = @{}
     foreach ($g in @($Gpo.gpos)) { $byGuid[$g.guid.ToUpper()] = $g }
     $order = New-Object System.Collections.Generic.List[object]
+    # gPLink lists links from the weakest to the strongest (link order 1 is the LAST entry), so
+    # each list is walked backwards. Enforced GPOs beat everything else, and among them the higher
+    # container wins: domain root before the Domain Controllers OU.
     $add = { param($links, $enforcedOnly, $notEnforced)
-        foreach ($l in @($links)) {
+        $rev = @($links); [array]::Reverse($rev)
+        foreach ($l in $rev) {
             if (-not $l.enabled) { continue }
             if ($enforcedOnly -and -not $l.enforced) { continue }
             if ($notEnforced -and $l.enforced) { continue }
@@ -278,8 +282,8 @@ function Get-EffectiveGpoOrder {
             if ($g) { $order.Add($g) }
         }
     }
-    & $add $Gpo.dcOuLinks $true $false
     & $add $Gpo.domainRootLinks $true $false
+    & $add $Gpo.dcOuLinks $true $false
     & $add $Gpo.dcOuLinks $false $true
     & $add $Gpo.domainRootLinks $false $true
     return $order
@@ -437,7 +441,7 @@ function Invoke-GpoChecks {
     # Kerberos policy is a domain setting: only GPOs linked to the domain root apply.
     if (@($gpo.gpos | Where-Object { $_ -and (Test-Member2 $_ 'kerberosPolicy') }).Count) {
         $byGuid = @{}; foreach ($g in @($gpo.gpos)) { $byGuid["$($g.guid)".ToUpper()] = $g }
-        $rootOrder = @(foreach ($pass in $true, $false) { foreach ($l in @($gpo.domainRootLinks | Where-Object { $_ -and $_.enabled -and [bool]$_.enforced -eq $pass })) { $byGuid["$($l.guid)".ToUpper()] } }) | Where-Object { $_ }
+        $rootOrder = @(foreach ($pass in $true, $false) { $rl = @($gpo.domainRootLinks | Where-Object { $_ -and $_.enabled -and [bool]$_.enforced -eq $pass }); [array]::Reverse($rl); foreach ($l in $rl) { $byGuid["$($l.guid)".ToUpper()] } }) | Where-Object { $_ }
         $long = @(); $from = @()
         foreach ($k in @(@{ N = 'MaxTicketAge'; Max = 10; U = 'hours' }, @{ N = 'MaxRenewAge'; Max = 7; U = 'days' }, @{ N = 'MaxServiceAge'; Max = 600; U = 'minutes' })) {
             $win = @($rootOrder | Where-Object { "$(Get-Member2 (Get-Member2 $_ 'kerberosPolicy') $k.N)" -ne '' } | Select-Object -First 1)

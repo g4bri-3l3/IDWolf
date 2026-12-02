@@ -51,8 +51,9 @@ $demo = Import-ADSnapshot (Join-Path $tmp 'demo.json')
 $r = Invoke-Analysis $demo
 $bySev = @{}; foreach ($s in 'Critical', 'High', 'Medium', 'Low') { $bySev[$s] = @($r.Findings | Where-Object { $_.Severity -eq $s }).Count }
 Write-Host ("  {0} findings (C {1} / H {2} / M {3} / L {4}), {5} Tier 0 principals" -f $r.Findings.Count, $bySev.Critical, $bySev.High, $bySev.Medium, $bySev.Low, $r.PrivMap.Principals.Count)
-Assert-True ($r.Findings.Count -eq 251) "demo total findings: expected 251, got $($r.Findings.Count)"
-Assert-True ($bySev.Critical -eq 28 -and $bySev.High -eq 88 -and $bySev.Medium -eq 99 -and $bySev.Low -eq 36) "demo severity split: expected 28/88/99/36 (got $($bySev.Critical)/$($bySev.High)/$($bySev.Medium)/$($bySev.Low))"
+Assert-True ($r.Findings.Count -eq 252) "demo total findings: expected 252, got $($r.Findings.Count)"
+Assert-True ($bySev.Critical -eq 28 -and $bySev.High -eq 88 -and $bySev.Medium -eq 100 -and $bySev.Low -eq 36) "demo severity split: expected 28/88/100/36 (got $($bySev.Critical)/$($bySev.High)/$($bySev.Medium)/$($bySev.Low))"
+Assert-True (Has $r 'obsolete_os' 'EVILPC$' 'Medium') 'demo: Windows 10 is out of support at the snapshot date'
 # New checks: DSRM logon behavior on a DC, tombstone lifetime below 180, Tier 0 accounts
 # that log on with a reusable password (not in Protected Users, no smart card).
 Assert-True ((Has $r 'dsrm_logon_behavior' 'dc02.moosebank.local' 'High') -and @($r.Findings | Where-Object { $_.Type -eq 'dsrm_logon_behavior' }).Count -eq 1) 'demo: DsrmAdminLogonBehavior=2 on DC02 flagged, DC01 (0) clean'
@@ -588,7 +589,7 @@ $deep = Import-ADSnapshot (Join-Path $tmp 'deep.json')
 $rd = Invoke-Analysis $deep
 Assert-True (@($rd.NotEvaluated | Where-Object { $_.Type -eq 'dangerous_ace_anywhere' }).Count -eq 0) 'deep run evaluates dangerous_ace_anywhere'
 Assert-True (Has $rd 'dangerous_ace_anywhere' 'MOOSEBANK\Helpdesk' 'High') 'deep: non-priv GenericAll over a DA'
-Assert-True ($rd.Findings.Count -eq 256) "deep total findings: expected 256, got $($rd.Findings.Count)"
+Assert-True ($rd.Findings.Count -eq 257) "deep total findings: expected 257, got $($rd.Findings.Count)"
 Assert-True (Has $rd 'kds_root_key_readable' 'MOOSEBANK\Helpdesk' 'High') 'deep: Helpdesk can read the KDS root key (Golden gMSA)'
 Assert-True (-not (Has $rd 'kds_root_key_readable' 'MOOSEBANK\Domain Admins')) 'deep: Domain Admins on the KDS root key is the default'
 Assert-True (@($r.NotEvaluated | Where-Object { $_.Type -eq 'kds_root_key_readable' }).Count -eq 1) 'kds_root_key_readable not evaluated without -Deep'
@@ -640,7 +641,7 @@ Write-Host "[partial]"
 $partial = Import-ADSnapshot (Join-Path $tmp 'partial.json')
 $rp = Invoke-Analysis $partial
 $ne = @($rp.NotEvaluated | ForEach-Object { $_.Type })
-Assert-True ($rp.Findings.Count -eq 235) "partial total findings: expected 235, got $($rp.Findings.Count)"
+Assert-True ($rp.Findings.Count -eq 236) "partial total findings: expected 236, got $($rp.Findings.Count)"
 Assert-True (($ne -join ',') -eq 'fgpp_weak,dcsync_rights,sync_laps_rights,dangerous_ace_tier0,nonstandard_owner_tier0,reanimate_tombstones_right,dpapi_backup_key_readable,adminsdholder_inheritance_enabled,gpp_cpassword,sysvol_writable,sysvol_script_secrets,dangerous_ace_anywhere,kds_root_key_readable,badsuccessor_dmsa_create,laps_readers,gpo_autologon_password,gpo_trusted_root_added,bitlocker_key_missing,pwq_duplicate_passwords,pwq_default_password,pwq_empty_password,pwq_breached_password,pwq_cleartext_stored') "partial not-evaluated set: got $($ne -join ',')"
 
 # ------------------------------------------------------------- mutations
@@ -1460,6 +1461,24 @@ Assert-True (EHas 'entra_app_credential_expiring' 'Legacy Sync App') 'entra: exp
 Assert-True (EHas 'entra_app_credential_expiring' 'Reporting App') 'entra: expired app secret'
 Assert-True (EHas 'entra_stale_guest') 'entra: stale guest'
 Assert-True (-not (EHas 'entra_global_admins_excessive') -and -not (EHas 'entra_global_admins_too_few')) 'entra: 3 GAs = neither excessive nor too few'
+# PIM-eligible admins are checked like active ones, and count towards the Global Administrator total.
+$entraElig = Import-ADSnapshot (Join-Path $tmp 'entra.json')
+$gaRole = $entraElig.directoryRoles | Where-Object { "$($_.roleTemplateId)" -eq '62e90394-69f5-4237-9190-012177145e10' }
+$eligUser = @($entraElig.users | Where-Object { $_.userType -eq 'Member' -and $_.enabled -and $_.mfaRegistered -eq $false -and @($gaRole.members) -notcontains $_.id })[0]
+if ($eligUser) {
+    $gaRole.members = @(@($gaRole.members)[0])
+    $entraElig.pim.eligible = @($entraElig.pim.eligible) + [PSCustomObject]@{ principalId = $eligUser.id; roleDefinitionId = '62e90394-69f5-4237-9190-012177145e10'; assignmentType = 'Eligible' }
+    $eligF = @(Invoke-EntraChecks -Snapshot $entraElig -Config $ecfg)
+    Assert-True (@($eligF | Where-Object { $_.Type -eq 'entra_admins_without_mfa' -and $_.Object -eq $eligUser.upn }).Count -eq 1) 'entra: an eligible-only admin without MFA is flagged'
+    Assert-True (@($eligF | Where-Object { $_.Type -eq 'entra_global_admins_too_few' }).Count -eq 0) 'entra: 1 active + 1 eligible Global Administrator is not "too few"'
+}
+# GPO precedence: enforced domain link beats enforced OU link; the last gPLink entry is link order 1.
+$gpoT = [pscustomobject]@{
+    gpos = @(@{ guid = '{A}'; displayName = 'OU-enforced' }, @{ guid = '{B}'; displayName = 'Dom-enforced' }, @{ guid = '{C}'; displayName = 'OU-weak' }, @{ guid = '{D}'; displayName = 'OU-strong' })
+    dcOuLinks = @(@{ guid = '{C}'; enabled = $true; enforced = $false }, @{ guid = '{D}'; enabled = $true; enforced = $false }, @{ guid = '{A}'; enabled = $true; enforced = $true })
+    domainRootLinks = @(@{ guid = '{B}'; enabled = $true; enforced = $true })
+}
+Assert-True ((@(Get-EffectiveGpoOrder $gpoT | ForEach-Object { $_.displayName }) -join '>') -eq 'Dom-enforced>OU-enforced>OU-strong>OU-weak') 'gpo: enforced domain > enforced OU > last gPLink entry first'
 # A role read without members is 0 members, and a CA list read as [null] targets nothing.
 $entraNull = Import-ADSnapshot (Join-Path $tmp 'entra.json')
 ($entraNull.directoryRoles | Where-Object { "$($_.roleTemplateId)" -eq '62e90394-69f5-4237-9190-012177145e10' }).members = $null
@@ -1814,7 +1833,7 @@ $tempBefore = @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Di
 $bz = New-IDWolfBundle -Snapshot (Join-Path $tmp 'demo.json') -PasswordQuality (Join-Path $root 'examples\passwordquality.example.json') -OutFile (Join-Path $tmp 'bundle.zip')
 $bzCsv = Join-Path $tmp 'bundle.csv'
 & (Join-Path $root 'IDWolf.ps1') -Snapshot $bz -OutHtml (Join-Path $tmp 'bundle.html') -OutCsv $bzCsv -SkipLLM 6>&1 2>&1 | Out-Null
-Assert-True ((Test-Path $bzCsv) -and @(Import-Csv $bzCsv).Count -eq 259) "zip with snapshot + password quality analyzes like the two files (259 findings, got $(if (Test-Path $bzCsv) { @(Import-Csv $bzCsv).Count }))"
+Assert-True ((Test-Path $bzCsv) -and @(Import-Csv $bzCsv).Count -eq 260) "zip with snapshot + password quality analyzes like the two files (260 findings, got $(if (Test-Path $bzCsv) { @(Import-Csv $bzCsv).Count }))"
 $tempAfter = @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Directory -Filter 'idwolf_bundle_*' -ErrorAction SilentlyContinue).Count
 Assert-True ($tempAfter -eq $tempBefore) 'extracted bundle removed from TEMP after the analysis'
 # A file changed inside the zip no longer matches the manifest.
@@ -1840,7 +1859,7 @@ $encRaw = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes(
 Assert-True ($encHead -eq 'IDWOLFENC1' -and $encZipMsg -and $encRaw -notmatch 'moosebank|snapshot\.json') 'encrypted bundle: IDWolf header, not readable as a zip, no plain names inside'
 $encCsv = Join-Path $tmp 'bundle_enc.csv'
 & (Join-Path $root 'IDWolf.ps1') -Snapshot $encBz -BundlePassword $encPw -OutHtml (Join-Path $tmp 'bundle_enc.html') -OutCsv $encCsv -SkipLLM 6>&1 2>&1 | Out-Null
-Assert-True ((Test-Path $encCsv) -and @(Import-Csv $encCsv).Count -eq 259) "encrypted bundle analyzes like the plain one with the right password (got $(if (Test-Path $encCsv) { @(Import-Csv $encCsv).Count }))"
+Assert-True ((Test-Path $encCsv) -and @(Import-Csv $encCsv).Count -eq 260) "encrypted bundle analyzes like the plain one with the right password (got $(if (Test-Path $encCsv) { @(Import-Csv $encCsv).Count }))"
 $wrongMsg = ''; try { Expand-IDWolfBundle -Path $encBz -Password (ConvertTo-SecureString 'wrong password here' -AsPlainText -Force) | Out-Null } catch { $wrongMsg = $_.Exception.Message }
 $tamper2 = Join-Path $tmp 'tampered.idwolf'; $tb = [System.IO.File]::ReadAllBytes($encBz); $tb[100] = $tb[100] -bxor 1; [System.IO.File]::WriteAllBytes($tamper2, $tb)
 $tamperMsg = ''; try { Expand-IDWolfBundle -Path $tamper2 -Password $encPw | Out-Null } catch { $tamperMsg = $_.Exception.Message }
@@ -1858,8 +1877,8 @@ $jl = Join-Path $tmp 'demo.jsonl'
 $jlRows = @([System.IO.File]::ReadAllLines($jl) | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
 $jlFind = @($jlRows | Where-Object { $_.event_type -eq 'finding' })
 $jlSum = @($jlRows | Where-Object { $_.event_type -eq 'summary' })
-Assert-True ($jlFind.Count -eq 251 -and $jlSum.Count -eq 1) "jsonl: 251 findings + 1 summary (got $($jlFind.Count) + $($jlSum.Count))"
-Assert-True ($jlSum[0].critical -eq 28 -and $jlSum[0].findings -eq 251 -and $jlSum[0].score -ge 0 -and $jlSum[0].domain -eq 'moosebank.local') 'jsonl summary: counts, score, domain'
+Assert-True ($jlFind.Count -eq 252 -and $jlSum.Count -eq 1) "jsonl: 252 findings + 1 summary (got $($jlFind.Count) + $($jlSum.Count))"
+Assert-True ($jlSum[0].critical -eq 28 -and $jlSum[0].findings -eq 252 -and $jlSum[0].score -ge 0 -and $jlSum[0].domain -eq 'moosebank.local') 'jsonl summary: counts, score, domain'
 Assert-True (@($jlFind | Where-Object { $_.finding_id -notmatch '^[0-9a-f]{16}$' -or $_.severity_score -lt 1 }).Count -eq 0) 'jsonl: every finding has a finding_id and a severity_score'
 Assert-True (@($jlFind | ForEach-Object { $_.finding_id } | Select-Object -Unique).Count -eq $jlFind.Count) 'jsonl: finding_id unique within a run'
 Assert-True ((Get-FindingId 'x_check' 'Bob') -eq (Get-FindingId 'X_CHECK' 'bob')) 'finding_id ignores case, so it survives renames in case only'
@@ -2322,6 +2341,18 @@ if ((Get-Command Set-Acl -ErrorAction SilentlyContinue) -and (Get-Command Get-Ac
 }
 
 # ------------------------------------------------------------ safety review
+Write-Host "[repadmin backup]"
+# Real /showbackup output: the naming context on one line, its attribute rows on the next.
+$ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'Collect-ADSnapshot.ps1'), [ref]$null, [ref]$null)
+$fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-RepadminBackupTime' }, $true)
+Invoke-Expression $fn.Extent.Text
+$sb = @('Repadmin: running command /showbackup against full DC localhost', '', 'Loc.USN  Originating DSA  Org.USN  Org.Time/Date  Ver Attribute', '', 'DC=ForestDnsZones,DC=test,DC=com', '',
+    '  12789      00000000-0000-0000-0000-000000000001     12789 2026-09-30 13:02:08    1 dSASignature', '', 'DC=test,DC=com', '',
+    '  12785      00000000-0000-0000-0000-000000000001     12785 2026-10-02 04:15:00    1 dSASignature', '')
+$bk = Get-RepadminBackupTime -Lines $sb -DomainDn 'DC=test,DC=com'
+Assert-True ($bk -and $bk.Year -eq 2026 -and $bk.Month -eq 10 -and $bk.Day -eq 2) 'repadmin: backup date read from the row under the domain naming context'
+Assert-True ($null -eq (Get-RepadminBackupTime -Lines $sb -DomainDn 'DC=other,DC=com')) 'repadmin: no date for a domain that is not in the output'
+Assert-True ($null -eq (Get-RepadminBackupTime -Lines @('DC=test,DC=com', '', 'never backed up', 'DC=x,DC=y', '  1 2026-01-01 00:00:00') -DomainDn 'DC=test,DC=com')) 'repadmin: another naming context row is not taken for the domain'
 Write-Host "[safety]"
 $safetyOut = & (Join-Path $root 'Test-IDWolfSafety.ps1') -Quiet 6>&1 2>&1 | Out-String
 Assert-True ($LASTEXITCODE -eq 0) "safety review passes on the shipped code: $($safetyOut.Trim())"

@@ -1425,10 +1425,10 @@ collections run there, and some bugs only show up there.
   fake Graph.
 - The AI layer is tested offline: no real name in the prompt, the token round
   trip, and invented check IDs being dropped.
-- Reference results: the AD `demo` gives **251 findings** (28 Critical, 88 High,
-  99 Medium, 36 Low) and 17 Tier 0 principals, and 259 with the example
-  password report. `-Deep` gives 256. `partial` gives 235. The Entra tenant
-  gives 95. In total there are **903 assertions**.
+- Reference results: the AD `demo` gives **252 findings** (28 Critical, 88 High,
+  100 Medium, 36 Low) and 17 Tier 0 principals, and 260 with the example
+  password report. `-Deep` gives 257. `partial` gives 236. The Entra tenant
+  gives 95. In total there are **910 assertions**.
 - `tests/lab/` is for a throw-away lab domain, never for production.
   `New-LabAttackPaths.ps1` plants a four-step ACL chain and a few delegation
   findings. It **writes to AD**, asks you to type the domain name first, and has
